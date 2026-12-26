@@ -68,7 +68,6 @@ class McpTools
 	 * `account.closingBalance` is the booked balance at the end of the range (use dateTo = today for the current one);
 	 * it does not include card holds, so it is not the available balance.
 	 * `id` is unique per movement; `instructionId` is not (a payment and its fee share it).
-	 *
 	 * @param ?string $dateFrom  First day, YYYY-MM-DD (default: 30 days ago)
 	 * @param ?string $dateTo  Last day inclusive, YYYY-MM-DD (default: today)
 	 * @param string $direction  incoming = received payments (positive amount), outgoing = sent (negative amount);
@@ -154,7 +153,6 @@ class McpTools
 	 * An identical payment (recipient, amount, variable symbol, date) within 10 minutes is refused as a probable duplicate.
 	 * Fio refuses a request within about 30 seconds of the previous one (HTTP 409): send several payments one by one
 	 * and after a 409 wait about 30 seconds before retrying; the refused payment was not queued.
-	 *
 	 * @param string $account  Recipient account [prefix-]number/bankCode, e.g. 19-2000145399/0800
 	 * @param float $amount  Amount, at most two decimals
 	 * @param string $currency  Currency of the amount, ISO code; must be the currency of the Fio account
@@ -222,7 +220,6 @@ class McpTools
 	 * An identical payment (IBAN, amount, variable symbol, date) within 10 minutes is refused as a probable duplicate.
 	 * Fio refuses a request within about 30 seconds of the previous one (HTTP 409): send several payments one by one
 	 * and after a 409 wait about 30 seconds before retrying; the refused payment was not queued.
-	 *
 	 * @param string $iban  Recipient IBAN
 	 * @param float $amount  Amount in EUR, at most two decimals
 	 * @param string $recipientName  Account holder name, up to 35 characters
@@ -307,7 +304,6 @@ class McpTools
 	 * An identical payment (IBAN, amount, date) within 10 minutes is refused as a probable duplicate.
 	 * Fio refuses a request within about 30 seconds of the previous one (HTTP 409): send several payments one by one
 	 * and after a 409 wait about 30 seconds before retrying; the refused payment was not queued.
-	 *
 	 * @param string $iban  Recipient IBAN
 	 * @param string $bic  Recipient bank BIC
 	 * @param float $amount  Amount, at most two decimals
