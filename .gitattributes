@@ -1,5 +1,8 @@
 .gitattributes  export-ignore
 .github/        export-ignore
+.dockerignore   export-ignore
+Dockerfile      export-ignore
+scripts/        export-ignore
 AGENTS.md       export-ignore
 .gitignore      export-ignore
 dresscode.neon  export-ignore

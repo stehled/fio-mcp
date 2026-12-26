@@ -1,0 +1,86 @@
+name: Image
+
+# Every push to master publishes ghcr.io/OWNER/REPO:dev and an immutable sha tag.
+# Pull requests build and check the image without publishing.
+on:
+    push:
+        branches: [master]
+    pull_request:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: image-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    tests:
+        # pull requests run them in their own workflow
+        if: github.event_name != 'pull_request'
+        uses: ./.github/workflows/tests.yml
+
+    build:
+        name: Build ${{ matrix.arch }}
+        needs: tests
+        if: ${{ !cancelled() && (needs.tests.result == 'success' || needs.tests.result == 'skipped') }}
+        strategy:
+            matrix:
+                include:
+                    - {arch: amd64, runner: ubuntu-24.04}
+                    - {arch: arm64, runner: ubuntu-24.04-arm}
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 30
+        permissions:
+            contents: read
+            packages: write
+        env:
+            ARCH: ${{ matrix.arch }}
+
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - name: Build
+              run: |
+                  docker build --pull \
+                      --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+                      --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+                      -t fio-mcp:ci .
+                  test "$(docker inspect --format '{{.Architecture}}' fio-mcp:ci)" = "$ARCH"
+
+            - run: bash scripts/smoke-image.sh fio-mcp:ci
+
+            - name: Push this architecture
+              if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  ref="ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA::12}-$ARCH"
+                  printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+                  docker tag fio-mcp:ci "$ref"
+                  docker push "$ref"
+
+    publish:
+        name: Publish
+        needs: build
+        if: ${{ !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            packages: write
+
+        steps:
+            # the tags move only after both architectures passed
+            - name: Publish the multi-platform image
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  image="ghcr.io/${GITHUB_REPOSITORY,,}"
+                  sha="$image:sha-${GITHUB_SHA::12}"
+                  printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+                  docker buildx imagetools create -t "$sha" -t "$image:dev" "$sha-amd64" "$sha-arm64"
+                  docker buildx imagetools inspect "$sha"
+                  echo "Published \`$sha\` and \`$image:dev\`" >> "$GITHUB_STEP_SUMMARY"

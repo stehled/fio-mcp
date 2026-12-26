@@ -155,7 +155,7 @@ final readonly class FioClient
 			),
 			500 => throw new HttpException(
 				$status,
-				'Fio rejected the token (HTTP 500): it does not exist, is inactive, expired (tokens last at most 180 days), or lacks the right to submit payment orders. Check FIO_TOKEN.',
+				'Fio rejected the token (HTTP 500): it does not exist, is inactive, expired (tokens last at most 180 days), or lacks the right to submit payment orders. Check the token of this account (FIO_TOKEN or FIO_TOKEN_<NAME>).',
 			),
 			default => throw new HttpException(
 				$status,
