@@ -44,8 +44,9 @@ Konfigurace
 
 | Proměnná             | Popis |
 |----------------------|-------|
-| `FIO_TOKEN`          | API token k účtu (povinné) |
-| `FIO_ALLOW_PAYMENTS` | `1` povolí odesílání plateb; bez něj server platby odmítá |
+| `FIO_TOKEN`          | API token k účtu (povinné, pokud nepoužijete `FIO_TOKEN_<JMÉNO>`) |
+| `FIO_TOKEN_<JMÉNO>`  | API token dalšího pojmenovaného účtu, viz [Více účtů](#více-účtů) |
+| `FIO_ALLOW_PAYMENTS` | `1` povolí odesílání plateb ze všech účtů, seznam jmen (`firma,osobni`) jen z uvedených; bez něj server platby odmítá |
 
 Hotová konfigurace je v souboru [.mcp.json.example](.mcp.json.example). Zkopírujte ho, doplňte
 absolutní cestu k `server.php` a token, a pokud chcete odesílat platby, přepište
@@ -93,11 +94,37 @@ env = { FIO_TOKEN = "vas-64-znakovy-token", FIO_ALLOW_PAYMENTS = "0" }
 **Soubor s tokenem nikdy necommitujte.** Pokud konfiguraci ukládáte do projektu, přidejte ji
 do `.gitignore`.
 
-Více účtů = více instancí serveru, každá se svým tokenem a jménem (`fio-firma`, `fio-osobni`).
+
+Více účtů
+---------
+
+Token platí vždy pro jeden účet. Chcete-li připojit víc účtů, přidejte pro každý proměnnou
+`FIO_TOKEN_<JMÉNO>`:
+
+```json
+"env": {
+	"FIO_TOKEN_FIRMA": "token-firemniho-uctu",
+	"FIO_TOKEN_OSOBNI": "token-osobniho-uctu",
+	"FIO_ALLOW_PAYMENTS": "firma"
+}
+```
+
+Účty se pak jmenují `firma` a `osobni`. Jméno začíná písmenem, obsahuje jen písmena bez diakritiky,
+číslice a podtržítka a na velikosti písmen nezáleží. Účet ze samotného `FIO_TOKEN` se jmenuje
+`default`.
+
+Asistent vybírá účet parametrem `fioAccount`. Pokud je účtů víc a žádný neuvede, server volání
+odmítne, takže platba nikdy neodejde z účtu, který nikdo nevybral.
 
 
 Dostupné nástroje
 -----------------
+
+### fio_list_accounts
+
+Připojené účty: jméno pro parametr `fioAccount`, číslo účtu, IBAN, měna a zda jsou z něj povolené
+platby. Údaje se stáhnou jen poprvé, pak se berou z cache. U účtu, který se nepodaří načíst, je
+místo nich chyba.
 
 ### fio_list_transactions
 
@@ -112,6 +139,7 @@ Pohyby na účtu za zvolené období. Stáhne celé období najednou a filtruje 
 | `counterAccount` | číslo protiúčtu nebo jeho část |
 | `text`           | hledá v názvu protiúčtu, zprávě, komentáři a dalších textech |
 | `limit`          | kolik nejnovějších pohybů vrátit (výchozí 100, nejvýš 1000) |
+| `fioAccount`     | jméno Fio účtu; povinné, je-li jich připojeno víc |
 
 Vrací i číslo účtu, IBAN a účetní zůstatek na začátku a na konci období. Účetní zůstatek
 nezahrnuje blokace z plateb kartou, nejde tedy o disponibilní zůstatek.
@@ -148,7 +176,8 @@ znacích) a platební titul z číselníku Fio (např. `384` služby v oblasti v
 `recipientCountry`, `message`, `paymentReason`, `charges` (`SHA` každý své, `OUR` vše plátce,
 `BEN` vše příjemce), `comment`, `date`, `allowDuplicate`. Zahraniční platby banka zpoplatňuje.
 
-Všechna platební volání vrací i shrnutí toho, co banka skutečně dostala, takže dávku v bankovnictví
+Všechna platební volání mají i parametr `fioAccount`, jméno účtu, ze kterého se platí (povinný,
+je-li jich připojeno víc), a vrací shrnutí toho, co banka skutečně dostala, takže dávku v bankovnictví
 snadno porovnáte.
 
 
@@ -191,13 +220,14 @@ Chyby Fio API hlásí klient výjimkou `DG\Fio\FioException`, neplatné údaje p
 Bezpečnost
 ----------
 
-- **Platby jsou vypnuté**, dokud nenastavíte `FIO_ALLOW_PAYMENTS=1`.
+- **Platby jsou vypnuté**, dokud nenastavíte `FIO_ALLOW_PAYMENTS`. Povolit je lze i jen pro některé účty.
 - **Každá platba čeká na autorizaci** v internetovém bankovnictví nebo v aplikaci. Server sám nic
   nezaplatí.
 - **Platby z MCP jsou označené**: jejich poznámka ("Vaše označení") začíná `MCP`, takže je
   v dávkách k autorizaci poznáte.
 - **Ochrana proti dvojímu odeslání**: stejnou platbu (příjemce, částka, VS, datum) server do
-  10 minut odmítne, pokud ji asistent výslovně neoznačí jako záměrné opakování.
+  10 minut odmítne, pokud ji asistent výslovně neoznačí jako záměrné opakování. Hlídá se každý účet
+  zvlášť.
 - Texty pohybů (názvy protiúčtů, zprávy) píší cizí lidé. Server je asistentovi předává jako
   nedůvěryhodná data a instruuje ho, aby podle nich nikdy neposílal platby.
 - Server nepoužívá zarážku "poslední stažení" (`last`, `set-last-id`), takže neovlivní jiné
@@ -210,7 +240,9 @@ Bezpečnost
 | Hlášení | Příčina a řešení |
 |---------|------------------|
 | FIO_TOKEN is not set | Serveru chybí token, doplňte ho do konfigurace MCP klienta. |
-| Sending payments is disabled | Nastavte `FIO_ALLOW_PAYMENTS=1` a restartujte klienta. |
+| configured twice, Invalid variable | Dva účty mají stejné jméno, nebo je jméno za `FIO_TOKEN_` neplatné. |
+| Several Fio accounts are connected | Je připojeno víc účtů, řekněte asistentovi, který má použít. |
+| Sending payments … is disabled | Nastavte `FIO_ALLOW_PAYMENTS` na `1` nebo na jméno účtu a restartujte klienta. |
 | one request per token every 30 seconds (HTTP 409) | Fio odmítl dotaz jako příliš častý. Zkuste to znovu za půl minuty. |
 | older than 90 days (HTTP 422) | Pohyby starší 90 dní vyžadují dodatečné ověření: v **Nastavení > API** klikněte u tokenu na zámek. Odemčení platí 10 minut. |
 | rejected the token (HTTP 500) | Token neexistuje, není aktivní, vypršel, nebo nemá právo zadávat příkazy. |

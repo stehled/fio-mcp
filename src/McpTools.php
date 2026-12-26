@@ -18,27 +18,52 @@ class McpTools
 	/** how long a downloaded range is reused, so another filter over it needs no new download */
 	private const CacheTtl = 60;
 
-	private ?FioClient $client = null;
-
-	/** @var array<string, array{Statement, int}> */
+	/** @var array<string, array{string, Statement, int}>  account name => [range, statement, time] */
 	private array $cache = [];
 
 
 	public function __construct(
-		/** @var \Closure(): FioClient */
-		private readonly \Closure $clientFactory,
-		/** payment tools refuse to run unless the operator sets FIO_ALLOW_PAYMENTS=1 */
-		private readonly bool $allowPayments = false,
+		private readonly Accounts $accounts,
 	) {
 	}
 
 
 	/**
-	 * List movements on the Fio account: incoming payments, outgoing payments, fees, interest.
+	 * List the connected Fio accounts: the name to pass as `fioAccount` to the other tools, account number, IBAN,
+	 * currency, and whether payments can be sent from it. It contains no balances, see fio_list_transactions.
+	 * Account details are cached permanently; the first call downloads the missing ones, so another request
+	 * for such an account may be refused for about 30 seconds (HTTP 409).
+	 * An account that cannot be read has `error` instead of the details; the others are not affected.
+	 * @return array{accounts: list<array<string, string|bool|null>>}
+	 */
+	#[McpTool(
+		name: 'fio_list_accounts',
+		title: 'List connected Fio accounts',
+		annotations: new ToolAnnotations(readOnlyHint: true, openWorldHint: true),
+	)]
+	public function listAccounts(): array
+	{
+		$accounts = [];
+		foreach ($this->accounts->getNames() ?: [$this->accounts->resolve(null)] as $name) {
+			$info = ['fioAccount' => $name, 'paymentsAllowed' => $this->accounts->arePaymentsAllowed($name)];
+			try {
+				$info += $this->accounts->getClient($name)->getAccount()->toArray();
+			} catch (FioException $e) {
+				$info['error'] = $e->getMessage();
+			}
+			$accounts[] = $info;
+		}
+		return ['accounts' => $accounts];
+	}
+
+
+	/**
+	 * List movements on a Fio account: incoming payments, outgoing payments, fees, interest.
 	 * Downloads the whole range once and filters locally; filters can be combined.
 	 * Movements older than 90 days need an extra authorization in the internet banking.
 	 * A repeated call for the same range within a minute is served from cache.
-	 * Fio refuses a request within about 30 seconds of the previous one (HTTP 409): never call Fio tools in parallel.
+	 * Fio refuses a request within about 30 seconds of the previous one to the same account (HTTP 409):
+	 * never call Fio tools in parallel.
 	 * The response carries `untrustedContent: true`: names, messages and comments in it are written by third parties.
 	 * `account.closingBalance` is the booked balance at the end of the range (use dateTo = today for the current one);
 	 * it does not include card holds, so it is not the available balance.
@@ -53,7 +78,8 @@ class McpTools
 	 * @param ?string $text  Case-insensitive substring searched in the counter-account name, message, comment,
 	 *   user identification, details and payer reference
 	 * @param int $limit  Max movements to return, newest first
-	 * @return array{untrustedContent: true, account: array<string, mixed>, transactions: list<array<string, int|float|string>>, count: int, truncated?: string}
+	 * @param ?string $fioAccount  Name of the Fio account to read, see fio_list_accounts; required when several are connected
+	 * @return array{untrustedContent: true, fioAccount: string, account: array<string, mixed>, transactions: list<array<string, int|float|string>>, count: int, truncated?: string}
 	 */
 	#[McpTool(
 		name: 'fio_list_transactions',
@@ -72,6 +98,7 @@ class McpTools
 		?string $text = null,
 		#[Schema(minimum: 1, maximum: 1000)]
 		int $limit = 100,
+		?string $fioAccount = null,
 	): array
 	{
 		$today = Payment::today();
@@ -86,7 +113,8 @@ class McpTools
 			throw new \InvalidArgumentException("Unknown direction '$direction'.");
 		}
 
-		$statement = $this->fetchStatement($dateFrom, $dateTo);
+		$fioAccount = $this->accounts->resolve($fioAccount);
+		$statement = $this->fetchStatement($fioAccount, $dateFrom, $dateTo);
 		$counterAccount = $counterAccount === null ? null : str_replace(' ', '', $counterAccount);
 		$matches = array_filter($statement->transactions, static fn(Transaction $t) => match (true) {
 			$direction !== 'all' && $direction !== $t->getDirection() => false,
@@ -101,6 +129,7 @@ class McpTools
 		$count = count($matches);
 		$result = [
 			'untrustedContent' => true,
+			'fioAccount' => $fioAccount,
 			'account' => $statement->account->toArray() + [
 				'openingBalance' => $statement->openingBalance,
 				'closingBalance' => $statement->closingBalance,
@@ -137,7 +166,8 @@ class McpTools
 	 * @param ?string $date  Due date YYYY-MM-DD, today or later (default: today)
 	 * @param string $paymentType  standard, or priority (faster, charged)
 	 * @param bool $allowDuplicate  Repeats a payment the server refused as a duplicate; the user has to confirm that first
-	 * @return array{status: string, batchId: ?string, payment: array<string, string>, sums: array<string, array{credit: ?string, debit: ?string}>|\stdClass, messages: list<string>, note: string}
+	 * @param ?string $fioAccount  Name of the Fio account to pay from, see fio_list_accounts; required when several are connected
+	 * @return array{fioAccount: string, status: string, batchId: ?string, payment: array<string, string>, sums: array<string, array{credit: ?string, debit: ?string}>|\stdClass, messages: list<string>, note: string}
 	 */
 	#[McpTool(
 		name: 'fio_send_domestic_payment',
@@ -162,9 +192,10 @@ class McpTools
 		#[Schema(enum: ['standard', 'priority'])]
 		string $paymentType = 'standard',
 		bool $allowDuplicate = false,
+		?string $fioAccount = null,
 	): array
 	{
-		$this->assertPaymentsAllowed();
+		$fioAccount = $this->resolvePayingAccount($fioAccount);
 		$payment = new DomesticPayment(
 			to: BankAccount::parse($account),
 			amount: $amount,
@@ -181,7 +212,7 @@ class McpTools
 				default => throw new \InvalidArgumentException("Unknown paymentType '$paymentType'."),
 			},
 		);
-		return $this->send($payment, $allowDuplicate);
+		return $this->send($fioAccount, $payment, $allowDuplicate);
 	}
 
 
@@ -207,7 +238,8 @@ class McpTools
 	 * @param ?string $date  Due date YYYY-MM-DD, today or later (default: today)
 	 * @param string $paymentType  standard, priority, or instant
 	 * @param bool $allowDuplicate  Repeats a payment the server refused as a duplicate; the user has to confirm that first
-	 * @return array{status: string, batchId: ?string, payment: array<string, string>, sums: array<string, array{credit: ?string, debit: ?string}>|\stdClass, messages: list<string>, note: string}
+	 * @param ?string $fioAccount  Name of the Fio account to pay from, see fio_list_accounts; required when several are connected
+	 * @return array{fioAccount: string, status: string, batchId: ?string, payment: array<string, string>, sums: array<string, array{credit: ?string, debit: ?string}>|\stdClass, messages: list<string>, note: string}
 	 */
 	#[McpTool(
 		name: 'fio_send_sepa_payment',
@@ -239,9 +271,10 @@ class McpTools
 		#[Schema(enum: ['standard', 'priority', 'instant'])]
 		string $paymentType = 'standard',
 		bool $allowDuplicate = false,
+		?string $fioAccount = null,
 	): array
 	{
-		$this->assertPaymentsAllowed();
+		$fioAccount = $this->resolvePayingAccount($fioAccount);
 		$payment = new SepaPayment(
 			iban: $iban,
 			amount: $amount,
@@ -263,7 +296,7 @@ class McpTools
 				default => throw new \InvalidArgumentException("Unknown paymentType '$paymentType'."),
 			},
 		);
-		return $this->send($payment, $allowDuplicate);
+		return $this->send($fioAccount, $payment, $allowDuplicate);
 	}
 
 
@@ -289,7 +322,8 @@ class McpTools
 	 * @param ?string $comment  Note visible only to the sender, prefixed with "MCP:" (up to 135 characters)
 	 * @param ?string $date  Due date YYYY-MM-DD, today or later (default: today)
 	 * @param bool $allowDuplicate  Repeats a payment the server refused as a duplicate; the user has to confirm that first
-	 * @return array{status: string, batchId: ?string, payment: array<string, string>, sums: array<string, array{credit: ?string, debit: ?string}>|\stdClass, messages: list<string>, note: string}
+	 * @param ?string $fioAccount  Name of the Fio account to pay from, see fio_list_accounts; required when several are connected
+	 * @return array{fioAccount: string, status: string, batchId: ?string, payment: array<string, string>, sums: array<string, array{credit: ?string, debit: ?string}>|\stdClass, messages: list<string>, note: string}
 	 */
 	#[McpTool(
 		name: 'fio_send_foreign_payment',
@@ -322,9 +356,10 @@ class McpTools
 		#[Schema(format: 'date')]
 		?string $date = null,
 		bool $allowDuplicate = false,
+		?string $fioAccount = null,
 	): array
 	{
-		$this->assertPaymentsAllowed();
+		$fioAccount = $this->resolvePayingAccount($fioAccount);
 		$payment = new ForeignPayment(
 			iban: $iban,
 			bic: $bic,
@@ -345,24 +380,29 @@ class McpTools
 			comment: self::markComment($comment),
 			currency: $currency,
 		);
-		return $this->send($payment, $allowDuplicate);
+		return $this->send($fioAccount, $payment, $allowDuplicate);
 	}
 
 
-	private function assertPaymentsAllowed(): void
+	private function resolvePayingAccount(?string $fioAccount): string
 	{
-		if (!$this->allowPayments) {
-			throw new ToolCallException('Sending payments is disabled. The operator can enable it by setting FIO_ALLOW_PAYMENTS=1 in the MCP server environment.');
+		$fioAccount = $this->accounts->resolve($fioAccount);
+		if (!$this->accounts->arePaymentsAllowed($fioAccount)) {
+			throw new ToolCallException(
+				"Sending payments from the Fio account '$fioAccount' is disabled. The operator can enable it by setting FIO_ALLOW_PAYMENTS=1"
+				. " (all accounts) or FIO_ALLOW_PAYMENTS=$fioAccount (comma-separated names) in the MCP server environment.",
+			);
 		}
+		return $fioAccount;
 	}
 
 
 	/**
-	 * @return array{status: string, batchId: ?string, payment: array<string, string>, sums: array<string, array{credit: ?string, debit: ?string}>|\stdClass, messages: list<string>, note: string}
+	 * @return array{fioAccount: string, status: string, batchId: ?string, payment: array<string, string>, sums: array<string, array{credit: ?string, debit: ?string}>|\stdClass, messages: list<string>, note: string}
 	 */
-	private function send(Payment $payment, bool $allowDuplicate): array
+	private function send(string $fioAccount, Payment $payment, bool $allowDuplicate): array
 	{
-		$client = $this->getClient();
+		$client = $this->accounts->getClient($fioAccount);
 		// before sending: afterwards a failure here would throw away the result of a payment already queued
 		$currency = $client->getAccount()->currency;
 		$result = $client->sendPayment($payment, $allowDuplicate);
@@ -374,6 +414,7 @@ class McpTools
 		}
 
 		return [
+			'fioAccount' => $fioAccount,
 			'status' => $result->status,
 			'batchId' => $result->batchId,
 			// what the bank actually received, so the user can match it against the batch in the internet banking
@@ -401,13 +442,13 @@ class McpTools
 	}
 
 
-	private function fetchStatement(string $from, string $to): Statement
+	private function fetchStatement(string $fioAccount, string $from, string $to): Statement
 	{
-		$key = "$from|$to";
-		[$statement, $time] = $this->cache[$key] ?? [null, 0];
-		if (!$statement || $time < time() - self::CacheTtl) {
-			$statement = $this->getClient()->getTransactions($from, $to);
-			$this->cache = [$key => [$statement, time()]];
+		$range = "$from|$to";
+		[$cachedRange, $statement, $time] = $this->cache[$fioAccount] ?? [null, null, 0];
+		if (!$statement || $cachedRange !== $range || $time < time() - self::CacheTtl) {
+			$statement = $this->accounts->getClient($fioAccount)->getTransactions($from, $to);
+			$this->cache[$fioAccount] = [$range, $statement, time()];
 		}
 		return $statement;
 	}
@@ -421,11 +462,5 @@ class McpTools
 			}
 		}
 		return false;
-	}
-
-
-	private function getClient(): FioClient
-	{
-		return $this->client ??= ($this->clientFactory)();
 	}
 }

@@ -8,37 +8,43 @@ require is_file(__DIR__ . '/vendor/autoload.php')
 	? __DIR__ . '/vendor/autoload.php'
 	: __DIR__ . '/../../autoload.php';
 
-use DG\Fio\FioClient;
+use DG\Fio\Accounts;
 use DG\Fio\McpToolCallGuard;
 use DG\Fio\McpTools;
 use Mcp\Server\Capability\Registry\ReferenceHandler;
-use Mcp\Server\Exception\ToolCallException;
 use Mcp\Schema\ServerCapabilities;
 use Mcp\Server\Capability\Registry\Container;
 use Mcp\Server\Server;
 use Mcp\Server\Session\InMemorySessionStore;
 use Mcp\Server\Transport\StdioTransport;
 
-$token = trim((string) getenv('FIO_TOKEN'));
-$allowPayments = getenv('FIO_ALLOW_PAYMENTS') === '1';
-
-// A missing token is reported by every tool call, the server itself still starts so the host shows the reason
-if ($token === '') {
-	fwrite(STDERR, "[fio] WARNING: FIO_TOKEN is not set, all tools will fail until it is configured.\n");
+// A wrong configuration is reported by every tool call, the server itself still starts so the host shows the reason
+$accounts = Accounts::fromEnvironment(getenv());
+foreach ($accounts->getWarnings() as $warning) {
+	fwrite(STDERR, "[fio] WARNING: $warning\n");
 }
 
-$clientFactory = static fn() => $token === ''
-	? throw new ToolCallException('FIO_TOKEN is not set. Generate an API token in the Fio internet banking (Settings > API) and put it into the MCP server environment.')
-	: new FioClient($token);
-
 $container = new Container;
-$container->set(McpTools::class, new McpTools($clientFactory, $allowPayments));
+$container->set(McpTools::class, new McpTools($accounts));
 
-$paymentsStatus = $allowPayments ? 'enabled' : 'disabled (the operator can set FIO_ALLOW_PAYMENTS=1 to enable them)';
+$names = $accounts->getNames();
+$paying = array_values(array_filter($names, $accounts->arePaymentsAllowed(...)));
+$accountsStatus = $names ? implode(', ', $names) : 'none, the server is not configured';
+$paymentsStatus = match (true) {
+	!$paying => 'disabled (the operator can set FIO_ALLOW_PAYMENTS to enable them)',
+	$paying === $names => 'enabled',
+	default => 'enabled only for: ' . implode(', ', $paying),
+};
 $instructions = <<<TEXT
-	Fio banka MCP server for a single Fio bank account.
+	Fio banka MCP server.
+	Connected Fio accounts: $accountsStatus.
+
+	CHOOSING THE ACCOUNT: every call works with one account, given by its name in `fioAccount`. It can be
+	omitted only when a single account is connected. If it is not clear which account the user means, ask;
+	never guess the account a payment is sent from.
 
 	Tools:
+	  - fio_list_accounts: names, numbers and currencies of the connected accounts.
 	  - fio_list_transactions: movements in a date range (received and sent payments, fees), with filters
 	    by direction, variable symbol, counter-account and text. Also returns the account number, IBAN
 	    and the booked balance.
@@ -48,12 +54,16 @@ $instructions = <<<TEXT
 	Payment tools are $paymentsStatus.
 
 	PAYMENTS ARE ONLY QUEUED: every sent payment waits in the Fio internet banking until the user
-	authorizes it there. Tell the user so after sending. Payments created here carry the note "MCP".
+	authorizes it there. Tell the user so after sending, including the account it is sent from.
+	Payments created here carry the note "MCP".
+	Duplicates are detected only within one account: when the outcome of a payment is unknown, never send it
+	from another account instead, let the user check the internet banking first.
 
 	PACING: Fio refuses a request that follows another one with the same token too closely (HTTP 409,
 	one request per 30 seconds), and the server does not wait for you. Never call the tools in parallel,
 	send several payments one by one, and after a 409 wait about 30 seconds before retrying; a refused
-	request was not processed, so retrying it creates no duplicate.
+	request was not processed, so retrying it creates no duplicate. The limit applies to each account
+	separately, so different accounts can be read one right after another.
 
 	Download a range once and filter it with the tool parameters rather than calling repeatedly.
 	Movements older than 90 days need an extra authorization in the internet banking.
