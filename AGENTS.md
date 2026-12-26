@@ -9,6 +9,7 @@ It describes an MCP server for the Fio banka API (`https://fioapi.fio.cz/v1/rest
 - `vendor/bin/tester tests -s` – tests (no real HTTP calls)
 - `vendor/bin/phpstan analyse` – static analysis, level 8, over `src` and `server.php`
 - both run in CI (`.github/workflows/tests.yml`) on PHP 8.2 to 8.5
+- `docker build -t fio-mcp:ci . && bash scripts/smoke-image.sh fio-mcp:ci` – builds and checks the image, no network or token needed
 - after adding a class, run `composer dump-autoload` (classmap autoload)
 
 ## Architecture
@@ -24,6 +25,7 @@ It describes an MCP server for the Fio banka API (`https://fioapi.fio.cz/v1/rest
 - `src/ImportResult.php` – response to an import.
 - `src/BankAccount.php` – Czech account number (mod 11), IBAN (mod 97), BIC.
 - `src/exceptions.php` – `FioException` (message for the user), `TransportException` (request did not complete, state unknown) and `HttpException` (error status; `isRefused()` tells whether Fio refused the request before processing it).
+- `Dockerfile`, `.github/workflows/image.yml` – image for amd64 and arm64, published from `master` to GHCR as `dev` and `sha-<commit>` after `tests.yml` and the smoke test pass. `.dockerignore` is an allowlist.
 
 ## Deliberate decisions
 
@@ -34,6 +36,8 @@ It describes an MCP server for the Fio banka API (`https://fioapi.fio.cz/v1/rest
 - **Duplicate payment protection** works within one account, the same payment from two accounts may be intended: the payment fingerprint (type, recipient, amount, VS, date) is stored **before** sending. It stays whenever the outcome is unknown: a transport failure, an unreadable response, and any status that is not in `HttpException::isRefused()` (a 502 or 504 from a gateway can arrive after Fio queued the batch). It is removed only when Fio demonstrably refused the order. HTTP 500 counts as refused, because per §8 it means a bad token or a malformed request, never a half-processed upload.
 - **Account info is cached permanently** on every export, because it never changes for a token. A payment therefore usually needs no extra export. The cache decides `accountFrom` and the order currency, so it is sealed with an HMAC of the token: a planted state file on a shared temp directory cannot redirect a payment.
 - **The order currency is the account currency**, the bank converts nothing. The `currency` parameter of `fio_send_domestic_payment` is a confirmation: a mismatch is refused before upload, because a wrong currency would otherwise come back only as an accepted `warning`.
+- **In the image the temp directory is the `/data` volume** (`TMPDIR`), because a client starts a new container for every session: without a persistent volume the fingerprints of sent payments, and so the duplicate protection, would be lost.
+- **The image contains `icu-data-full`**: Alpine's default ICU data may lack the transliteration rules used by `Payment::validateSwiftText()`.
 - **The `MCP` mark** in `comment` ("Vaše označení", the sender's note) is added by `McpTools`, not by the payment classes, which stay generic.
 - `untrustedContent: true` in read output and the SECURITY block in the instructions: movement texts are written by third parties.
 

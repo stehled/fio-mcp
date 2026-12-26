@@ -38,6 +38,8 @@ cd fio-mcp
 composer install
 ```
 
+Nebo bez PHP a Composeru jako [Docker image](#docker).
+
 
 Konfigurace
 -----------
@@ -115,6 +117,46 @@ Token platí vždy pro jeden účet. Chcete-li připojit víc účtů, přidejte
 
 Asistent vybírá účet parametrem `fioAccount`. Pokud je účtů víc a žádný neuvede, server volání
 odmítne, takže platba nikdy neodejde z účtu, který nikdo nevybral.
+
+
+Docker
+------
+
+Hotový image pro amd64 i arm64 se sestavuje při každé změně větve `master`:
+
+```shell
+docker pull ghcr.io/stehled/fio-mcp:dev
+```
+
+Tag `dev` je vždy nejnovější sestavení, tag `sha-…` jedno konkrétní, které se už nezmění.
+Konfigurace MCP klienta pak vypadá takto:
+
+```json
+{
+	"mcpServers": {
+		"fio": {
+			"command": "docker",
+			"args": [
+				"run", "--rm", "-i",
+				"-v", "fio-mcp:/data",
+				"-e", "FIO_TOKEN",
+				"-e", "FIO_ALLOW_PAYMENTS",
+				"ghcr.io/stehled/fio-mcp:dev"
+			],
+			"env": {
+				"FIO_TOKEN": "vas-64-znakovy-token",
+				"FIO_ALLOW_PAYMENTS": "0"
+			}
+		}
+	}
+}
+```
+
+Každou proměnnou z `env` je potřeba uvést i v `args` za `-e`, tedy i každý `FIO_TOKEN_<JMÉNO>`.
+Píše se jen její jméno, takže token není vidět v seznamu procesů.
+
+Svazek `fio-mcp` nevynechávejte. Server si v něm pamatuje odeslané platby a bez něj by po každém
+spuštění ztratil ochranu proti dvojímu odeslání.
 
 
 Dostupné nástroje
