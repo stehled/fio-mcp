@@ -48,6 +48,7 @@ Konfigurace
 |----------------------|-------|
 | `FIO_TOKEN`          | API token k účtu (povinné, pokud nepoužijete `FIO_TOKEN_<JMÉNO>`) |
 | `FIO_TOKEN_<JMÉNO>`  | API token dalšího pojmenovaného účtu, viz [Více účtů](#více-účtů) |
+| `FIO_READ_ONLY`      | `1` zpřístupní jen čtení: nástroje pro platby server vůbec nenabízí a `FIO_ALLOW_PAYMENTS` ignoruje |
 | `FIO_ALLOW_PAYMENTS` | `1` povolí odesílání plateb ze všech účtů, seznam jmen (`firma,osobni`) jen z uvedených; bez něj server platby odmítá |
 
 Hotová konfigurace je v souboru [.mcp.json.example](.mcp.json.example). Zkopírujte ho, doplňte
@@ -157,6 +158,72 @@ Píše se jen její jméno, takže token není vidět v seznamu procesů.
 
 Svazek `fio-mcp` nevynechávejte. Server si v něm pamatuje odeslané platby a bez něj by po každém
 spuštění ztratil ochranu proti dvojímu odeslání.
+
+
+Vzdálený server přes HTTP
+-------------------------
+
+Image s tagem `http-dev` (nebo neměnným `http-sha-…`) zpřístupňuje server přes Streamable HTTP na portu
+8000, cesta `/mcp`. Obsahuje [Supergateway](https://github.com/supercorp-ai/supergateway), při startu se
+nic nestahuje. Je **jen pro čtení**: nabízí pouze `fio_list_accounts` a `fio_list_transactions`, platby
+v něm nejde povolit.
+
+Na serveru stačí `compose.yaml` a soubory s tokeny, jeden pro každý účet:
+
+```yaml
+services:
+  fio-mcp:
+    image: ghcr.io/stehled/fio-mcp:http-dev
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8789:8000"
+    volumes:
+      - fio-mcp:/data
+    secrets:
+      - fio_token_bytesea
+      - fio_token_osobni
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  fio-mcp:
+
+secrets:
+  fio_token_bytesea:
+    file: ./secrets/fio_token_bytesea
+  fio_token_osobni:
+    file: ./secrets/fio_token_osobni
+```
+
+Jméno secretu určuje jméno účtu: `fio_token_bytesea` je účet `bytesea`, samotné `fio_token` účet
+`default`. Další účet přidáte dalším secretem v obou seznamech. Má přednost před stejnojmennou
+proměnnou prostředí.
+
+Server běží jako uživatel 65532 a Compose předává soubory s jejich původními právy, proto mu musí
+patřit. Token zadejte až na výzvu, ať nezůstane v historii shellu:
+
+```shell
+sudo install -d -m 0711 secrets
+for name in bytesea osobni; do
+	read -rsp "Token $name: " token; echo
+	printf '%s' "$token" | sudo tee "secrets/fio_token_$name" >/dev/null
+	sudo chown 65532:65532 "secrets/fio_token_$name"
+	sudo chmod 0400 "secrets/fio_token_$name"
+done
+unset token
+docker compose up -d --wait
+```
+
+Chybějící, prázdný nebo nečitelný token zastaví kontejner hned při startu, důvod ukáže
+`docker compose logs`. Po výměně tokenu spusťte `docker compose up -d --force-recreate`.
+
+`GET /healthz` vrací `ok`, když odpovídá i samotný MCP server. Banky se přitom neptá, takže platnost
+tokenů neověřuje. Stejnou kontrolu používá i healthcheck kontejneru.
+
+**Endpoint nemá vlastní přihlašování.** Kdo se dostane na port, vidí pohyby na účtech. Nechte ho proto
+dostupný jen na `127.0.0.1` a zvenku k němu pouštějte jen přes reverzní proxy s HTTPS a ověřením uživatele.
 
 
 Dostupné nástroje

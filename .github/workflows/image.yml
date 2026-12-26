@@ -1,6 +1,7 @@
 name: Image
 
-# Every push to master publishes ghcr.io/OWNER/REPO:dev and an immutable sha tag.
+# Every push to master publishes ghcr.io/OWNER/REPO:dev and an immutable sha tag,
+# the read-only HTTP variant gets the same tags prefixed with http-.
 # Pull requests build and check the image without publishing.
 on:
     push:
@@ -45,23 +46,30 @@ jobs:
 
             - name: Build
               run: |
-                  docker build --pull \
-                      --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-                      --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-                      -t fio-mcp:ci .
+                  labels=(
+                      --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+                      --label "org.opencontainers.image.revision=$GITHUB_SHA"
+                  )
+                  docker build --pull "${labels[@]}" -t fio-mcp:ci .
+                  docker build "${labels[@]}" --target http -t fio-mcp:http-ci .
                   test "$(docker inspect --format '{{.Architecture}}' fio-mcp:ci)" = "$ARCH"
+                  test "$(docker inspect --format '{{.Architecture}}' fio-mcp:http-ci)" = "$ARCH"
 
             - run: bash scripts/smoke-image.sh fio-mcp:ci
+            - run: bash scripts/smoke-http-image.sh fio-mcp:http-ci
 
             - name: Push this architecture
               if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  ref="ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA::12}-$ARCH"
+                  image="ghcr.io/${GITHUB_REPOSITORY,,}"
                   printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-                  docker tag fio-mcp:ci "$ref"
-                  docker push "$ref"
+                  for variant in '' http-; do
+                      ref="$image:${variant}sha-${GITHUB_SHA::12}-$ARCH"
+                      docker tag "fio-mcp:${variant}ci" "$ref"
+                      docker push "$ref"
+                  done
 
     publish:
         name: Publish
@@ -74,13 +82,15 @@ jobs:
 
         steps:
             # the tags move only after both architectures passed
-            - name: Publish the multi-platform image
+            - name: Publish the multi-platform images
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   image="ghcr.io/${GITHUB_REPOSITORY,,}"
-                  sha="$image:sha-${GITHUB_SHA::12}"
                   printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-                  docker buildx imagetools create -t "$sha" -t "$image:dev" "$sha-amd64" "$sha-arm64"
-                  docker buildx imagetools inspect "$sha"
-                  echo "Published \`$sha\` and \`$image:dev\`" >> "$GITHUB_STEP_SUMMARY"
+                  for variant in '' http-; do
+                      sha="$image:${variant}sha-${GITHUB_SHA::12}"
+                      docker buildx imagetools create -t "$sha" -t "$image:${variant}dev" "$sha-amd64" "$sha-arm64"
+                      docker buildx imagetools inspect "$sha"
+                      echo "Published \`$sha\` and \`$image:${variant}dev\`" >> "$GITHUB_STEP_SUMMARY"
+                  done
