@@ -1,6 +1,6 @@
 <?php declare(strict_types=1);
 
-use DG\Fio\{Accounts, FioClient, FioException, McpTools, StateStore};
+use DG\Fio\{Accounts, FioClient, FioException, McpTools, ReadOnlyDiscoverer, StateStore};
 use Mcp\Server\Capability\Discovery\Discoverer;
 use Mcp\Server\Exception\ToolCallException;
 use Tester\Assert;
@@ -33,6 +33,14 @@ test('tool list, titles and annotations', function () use ($tools) {
 		$a = $tools[$name]->tool->annotations;
 		Assert::same([false, true, false], [$a->readOnlyHint, $a->destructiveHint, $a->idempotentHint], $name);
 	}
+});
+
+
+test('read-only mode registers no payment tool', function () {
+	$tools = (new ReadOnlyDiscoverer(new Discoverer))->discover(__DIR__ . '/..', ['src'])->getTools();
+	$names = array_keys($tools);
+	sort($names);
+	Assert::same(['fio_list_accounts', 'fio_list_transactions'], $names);
 });
 
 

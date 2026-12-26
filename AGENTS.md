@@ -10,13 +10,16 @@ It describes an MCP server for the Fio banka API (`https://fioapi.fio.cz/v1/rest
 - `vendor/bin/phpstan analyse` – static analysis, level 8, over `src` and `server.php`
 - both run in CI (`.github/workflows/tests.yml`) on PHP 8.2 to 8.5
 - `docker build -t fio-mcp:ci . && bash scripts/smoke-image.sh fio-mcp:ci` – builds and checks the image, no network or token needed
+- `docker build --target http -t fio-mcp:http-ci . && bash scripts/smoke-http-image.sh fio-mcp:http-ci` – the same for the HTTP variant, needs curl and jq
 - after adding a class, run `composer dump-autoload` (classmap autoload)
 
 ## Architecture
 
-- `server.php` – entry point: env `FIO_TOKEN`, `FIO_TOKEN_<NAME>` and `FIO_ALLOW_PAYMENTS`, builds the `mcp/sdk` server, instructions for the model, stdio transport. A missing token or a wrong configuration does not prevent startup; it is reported by the first tool call.
+- `server.php` – entry point: env `FIO_TOKEN`, `FIO_TOKEN_<NAME>`, `FIO_ALLOW_PAYMENTS` and `FIO_READ_ONLY`, builds the `mcp/sdk` server, instructions for the model, stdio transport. A missing token or a wrong configuration does not prevent startup; it is reported by the first tool call.
 - `src/Accounts.php` – connected accounts: parses the environment, resolves the account name, holds the payment permission and creates one `FioClient` per account on first use.
 - `src/McpTools.php` – thin adapter with `#[McpTool]`: `fio_list_accounts`, `fio_list_transactions`, `fio_send_domestic_payment`, `fio_send_sepa_payment`, `fio_send_foreign_payment`. Gets `Accounts`; payment tools check the gate before a client is created. Keeps a short cache of the last downloaded range of each account.
+- `src/ReadOnlyDiscoverer.php` – with `FIO_READ_ONLY=1` registers only tools with `readOnlyHint`.
+- `src/Secrets.php` – reads tokens from files such as `/run/secrets/fio_token_<name>`.
 - `src/McpToolCallGuard.php` – converts exceptions thrown by tools into `ToolCallException` (a result with `isError`).
 - `src/FioClient.php` – HTTP client: `getTransactions()`, `getAccount()`, `sendPayment()`. Works with a single token; besides `Accounts` the only place holding it. The HTTP layer is an injectable closure (tests).
 - `src/StateStore.php` – JSON file in the temp directory shared by all processes using the same token, accessed under `flock`. Holds account info and fingerprints of sent payments.
@@ -26,6 +29,7 @@ It describes an MCP server for the Fio banka API (`https://fioapi.fio.cz/v1/rest
 - `src/BankAccount.php` – Czech account number (mod 11), IBAN (mod 97), BIC.
 - `src/exceptions.php` – `FioException` (message for the user), `TransportException` (request did not complete, state unknown) and `HttpException` (error status; `isRefused()` tells whether Fio refused the request before processing it).
 - `Dockerfile`, `.github/workflows/image.yml` – image for amd64 and arm64, published from `master` to GHCR as `dev` and `sha-<commit>` after `tests.yml` and the smoke test pass. `.dockerignore` is an allowlist.
+- `docker/` – HTTP variant (Dockerfile stage `http`, tags `http-dev` and `http-sha-<commit>`): `http-entrypoint.sh` checks the configuration and starts Supergateway, which runs `http-server.php` for every session. Supergateway is pinned by `docker/supergateway/package-lock.json`.
 
 ## Deliberate decisions
 
@@ -37,6 +41,9 @@ It describes an MCP server for the Fio banka API (`https://fioapi.fio.cz/v1/rest
 - **Account info is cached permanently** on every export, because it never changes for a token. A payment therefore usually needs no extra export. The cache decides `accountFrom` and the order currency, so it is sealed with an HMAC of the token: a planted state file on a shared temp directory cannot redirect a payment.
 - **The order currency is the account currency**, the bank converts nothing. The `currency` parameter of `fio_send_domestic_payment` is a confirmation: a mismatch is refused before upload, because a wrong currency would otherwise come back only as an accepted `warning`.
 - **In the image the temp directory is the `/data` volume** (`TMPDIR`), because a client starts a new container for every session: without a persistent volume the fingerprints of sent payments, and so the duplicate protection, would be lost.
+- **The HTTP variant is read-only in the server itself**, not by a filter in the gateway: payment tools are never registered, so a direct `tools/call` ends with "Tool not found". `http-server.php` sets `FIO_READ_ONLY=1` and `FIO_ALLOW_PAYMENTS=0` over whatever the container gets.
+- **Tokens from secrets are read by `http-server.php`**, not by the entrypoint, so they are not in the environment of the gateway. An unreadable or empty secret stops the container; skipping it could make the other account the only, and so the default one.
+- **Supergateway runs with `--logLevel none`**, because the other levels log whole messages, that is account movements. Configuration errors are printed by `http-server.php --check` instead.
 - **The image contains `icu-data-full`**: Alpine's default ICU data may lack the transliteration rules used by `Payment::validateSwiftText()`.
 - **The `MCP` mark** in `comment` ("Vaše označení", the sender's note) is added by `McpTools`, not by the payment classes, which stay generic.
 - `untrustedContent: true` in read output and the SECURITY block in the instructions: movement texts are written by third parties.
@@ -69,6 +76,7 @@ It describes an MCP server for the Fio banka API (`https://fioapi.fio.cz/v1/rest
 - `tests/Statement.phpt`, `tests/Payment.phpt`, `tests/ImportResult.phpt`, `tests/BankAccount.phpt` – pure units, export fixture in `tests/fixtures/`.
 - `tests/FioClient.phpt` – through a fake HTTP layer: error mapping, token masking, multipart, duplicates, the sealed account cache.
 - `tests/Accounts.phpt` – parsing of the environment, account choice, payment permission.
+- `tests/Secrets.phpt` – tokens from files.
 - `tests/McpToolCallGuard.phpt` – all four conversion branches.
 - `tests/McpTools.phpt` – discovery (names, titles, annotations, schemas), the gate, filters and work with several accounts. **Update it after adding a tool.**
 - Smoke test over stdio:

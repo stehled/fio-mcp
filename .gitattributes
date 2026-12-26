@@ -2,6 +2,7 @@
 .github/        export-ignore
 .dockerignore   export-ignore
 Dockerfile      export-ignore
+docker/         export-ignore
 scripts/        export-ignore
 AGENTS.md       export-ignore
 .gitignore      export-ignore

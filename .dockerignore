@@ -2,3 +2,7 @@
 !composer.json
 !server.php
 !src/**/*.php
+!docker/http-server.php
+!docker/http-entrypoint.sh
+!docker/supergateway/package.json
+!docker/supergateway/package-lock.json
