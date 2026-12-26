@@ -73,6 +73,7 @@ final class Accounts
 			}
 			$tokens[$name] = trim($token);
 		}
+		ksort($tokens); // the order of environment variables is random in Docker
 
 		$allow = strtolower(trim($env['FIO_ALLOW_PAYMENTS'] ?? ''));
 		return new self($tokens, match ($allow) {

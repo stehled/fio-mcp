@@ -18,6 +18,7 @@ test('a single FIO_TOKEN works without naming the account', function () {
 test('named accounts', function () {
 	$accounts = Accounts::fromEnvironment(['FIO_TOKEN_FIRMA' => 'a', 'FIO_TOKEN' => 'b', 'FIO_TOKEN_Osobni_2' => 'c']);
 	Assert::same(['default', 'firma', 'osobni_2'], $accounts->getNames());
+	Assert::same(['firma', 'osobni'], Accounts::fromEnvironment(['FIO_TOKEN_OSOBNI' => 'b', 'FIO_TOKEN_FIRMA' => 'a'])->getNames());
 	Assert::same('firma', $accounts->resolve(' FIRMA '));
 	Assert::exception(fn() => $accounts->resolve(null), FioException::class, 'Several Fio accounts%a%default, firma, osobni_2.');
 	Assert::exception(fn() => $accounts->resolve('x'), FioException::class, "Unknown Fio account 'x'%a%");

@@ -9,13 +9,10 @@ run=(docker run --rm -i --network none --read-only --cap-drop ALL --security-opt
 user="$(docker inspect --format '{{.Config.User}}' "$image")"
 test "$user" = '65532:65532' || fail "The image runs as '$user'."
 
-# stdin stays open for a while after the last request, as with a real client
-output="$({
-	printf '%s\n' \
-		'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}' \
-		'{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
-	sleep 5
-} | "${run[@]}" -e FIO_TOKEN_FIRMA=x -e FIO_TOKEN_OSOBNI=y "$image")" || fail 'The server failed:' "$output"
+output="$(printf '%s\n' \
+	'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}' \
+	'{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+	| "${run[@]}" -e FIO_TOKEN_OSOBNI=y -e FIO_TOKEN_FIRMA=x "$image")" || fail 'The server failed:' "$output"
 grep -qF 'Connected Fio accounts: firma, osobni.' <<<"$output" || fail 'Unexpected instructions:' "$output"
 for tool in fio_list_accounts fio_list_transactions fio_send_domestic_payment fio_send_sepa_payment fio_send_foreign_payment; do
 	grep -qF "\"name\":\"$tool\"" <<<"$output" || fail "Missing tool $tool:" "$output"
